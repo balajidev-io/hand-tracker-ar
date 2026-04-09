@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BALAJIDEV AR</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --accent:  #00ffcc;
+            --accent2: #ff00aa;
+            --accent3: #7700ff;
+            --glass:   rgba(5, 8, 25, 0.50);
+            --gborder: rgba(0, 255, 204, 0.20);
+            --hud:     'Share Tech Mono', monospace;
+            --disp:    'Orbitron', sans-serif;
+        }
+
+        * { margin:0; padding:0; box-sizing:border-box; }
+
+        body {
+            background: #000;
+            color: #fff;
+            font-family: var(--hud);
+            overflow: hidden;
+            cursor: none;
+        }
+
+        /* ── Custom Cursor ── */
+        #cursor {
+            position: fixed;
+            width: 16px; height: 16px;
+            border: 2px solid var(--accent);
+            border-radius: 50%;
+            pointer-events: none;
+            z-index: 9999;
+            transform: translate(-50%,-50%);
+            transition: width .15s, height .15s;
+            mix-blend-mode: exclusion;
+        }
+
+        /* ── Video Stack ── */
+        .video-wrap { position: fixed; inset: 0; }
+
+        .input_video {
+            position: absolute; inset: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+            /* ✅ FIXED: brightness raised to 1.0 so skin looks natural */
+            /* ✅ FIXED: no saturate reduction — colours look real */
+            filter: brightness(1.0) contrast(1.05);
+        }
+
+        /* Canvases sit on top of camera */
+        #bgCanvas, #mainCanvas {
+            position: absolute; inset: 0;
+            width: 100%; height: 100%;
+            transform: scaleX(-1);
+            pointer-events: none;
+        }
+        #bgCanvas   { z-index: 1; }
+        #mainCanvas { z-index: 5; }
+
+        /* ✅ FIXED: Removed the dark vignette completely — it was darkening edges/skin */
+        /* Only a very thin border-glow remains for aesthetic framing */
+        #frame-border {
+            position: fixed; inset: 0;
+            z-index: 6; pointer-events: none;
+            box-shadow: inset 0 0 60px rgba(0,255,204,0.06),
+                        inset 0 0 2px rgba(0,255,204,0.15);
+        }
+
+        /* Subtle scanline — very faint so it doesn't darken skin */
+        #scanline {
+            position: fixed; inset: 0; z-index: 8; pointer-events: none;
+            background: repeating-linear-gradient(
+                0deg,
+                transparent, transparent 3px,
+                rgba(0,0,0,0.018) 3px, rgba(0,0,0,0.018) 4px
+            );
+        }
+
+        /* ── HUD — Left ── */
+        #hud {
+            position: fixed; top: 20px; left: 20px;
+            z-index: 20; display: flex; flex-direction: column; gap: 10px;
+            pointer-events: none;
+        }
+
+        .panel {
+            background: var(--glass);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid var(--gborder);
+            border-radius: 6px;
+            padding: 12px 16px;
+            min-width: 190px;
+            position: relative;
+        }
+        /* Corner accents */
+        .panel::before, .panel::after {
+            content: ''; position: absolute;
+            width: 8px; height: 8px;
+            border-color: var(--accent); border-style: solid;
+        }
+        .panel::before { top:3px; left:3px;   border-width: 1px 0 0 1px; }
+        .panel::after  { bottom:3px; right:3px; border-width: 0 1px 1px 0; }
+
+        .panel-label {
+            font-family: var(--disp);
+            font-size: 0.48rem; letter-spacing: 5px;
+            color: var(--accent); opacity: 0.6;
+            text-transform: uppercase; margin-bottom: 8px;
+        }
+
+        .row {
+            display: flex; justify-content: space-between; align-items: center;
+            font-size: 0.75rem; color: rgba(255,255,255,0.55);
+            margin-bottom: 5px; gap: 16px;
+        }
+        .row:last-child { margin-bottom: 0; }
+
+        .val {
+            font-weight: bold; color: var(--accent);
+            text-shadow: 0 0 8px var(--accent); font-size: 0.82rem;
+        }
+
+        /* FPS mini bar */
+        .bar-wrap {
+            margin-top: 5px; height: 2px;
+            background: rgba(255,255,255,0.07); border-radius: 1px; overflow: hidden;
+        }
+        #fps-bar {
+            height: 100%; width: 100%; border-radius: 1px;
+            background: linear-gradient(90deg, var(--accent3), var(--accent));
+            transition: width .5s ease;
+        }
+
+        /* Gesture badge */
+        #gest-badge {
+            display: inline-flex; align-items: center; gap: 6px;
+            padding: 3px 12px; border-radius: 20px;
+            background: rgba(0,255,204,0.10);
+            border: 1px solid rgba(0,255,204,0.25);
+            color: var(--accent); font-family: var(--disp);
+            font-size: 0.62rem; letter-spacing: 2px; text-transform: uppercase;
+            text-shadow: 0 0 8px var(--accent); transition: all .25s;
+        }
+        .gest-dot {
+            width: 5px; height: 5px; border-radius: 50%;
+            background: var(--accent);
+            box-shadow: 0 0 6px var(--accent);
+            animation: blink 1.2s ease-in-out infinite;
+        }
+        @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.2} }
+
+        /* ── Right side — Repo panel ── */
+        #repo-panel {
+            position: fixed; top: 20px; right: 20px;
+            z-index: 20; pointer-events: none;
+            display: flex; flex-direction: column; gap: 0;
+        }
+        .repo-header {
+            font-family: var(--disp); font-size: 0.45rem;
+            letter-spacing: 4px; color: var(--accent); opacity: 0.5;
+            text-transform: uppercase; margin-bottom: 6px;
+            text-align: right;
+        }
+        .repo-item {
+            display: flex; align-items: center; justify-content: flex-end;
+            gap: 8px; padding: 5px 10px;
+            border-right: 1px solid rgba(0,255,204,0.15);
+            margin-bottom: 3px;
+            animation: slideIn .4s ease both;
+        }
+        @keyframes slideIn {
+            from { opacity:0; transform: translateX(16px); }
+            to   { opacity:1; transform: translateX(0); }
+        }
+        .repo-name {
+            font-family: var(--hud); font-size: 0.65rem;
+            color: rgba(255,255,255,0.38); letter-spacing: 1px;
+        }
+        .lang-pill {
+            padding: 1px 7px; border-radius: 3px; font-size: 0.55rem;
+            font-family: var(--hud); letter-spacing: 1px;
+            border: 1px solid; font-weight: bold;
+        }
+        .lang-js  { color: #f7df1e; border-color: rgba(247,223,30,0.3);  background: rgba(247,223,30,0.07);  }
+        .lang-py  { color: #3572A5; border-color: rgba(53,114,165,0.3);  background: rgba(53,114,165,0.07);  }
+        .lang-ts  { color: #3178c6; border-color: rgba(49,120,198,0.3);  background: rgba(49,120,198,0.07);  }
+        .lang-css { color: #563d7c; border-color: rgba(86,61,124,0.3);   background: rgba(86,61,124,0.07);   }
+        .lang-cpp { color: #f34b7d; border-color: rgba(243,75,125,0.3);  background: rgba(243,75,125,0.07);  }
+
+        /* ── Bottom Bar ── */
+        #bottom-bar {
+            position: fixed; bottom: 0; left: 0; right: 0;
+            z-index: 20; display: flex;
+            justify-content: space-between; align-items: flex-end;
+            padding: 0 20px 16px;
+            pointer-events: none;
+        }
+
+        /* GH link */
+        #gh-link {
+            font-family: var(--hud); font-size: 0.6rem;
+            color: rgba(255,255,255,0.28); letter-spacing: 2px;
+            text-decoration: none;
+            border-bottom: 1px solid rgba(0,255,204,0.2);
+            padding-bottom: 2px; pointer-events: all;
+            transition: color .3s, border-color .3s;
+        }
+        #gh-link:hover { color: var(--accent); border-color: var(--accent); }
+
+        /* Theme switcher */
+        #themes {
+            display: flex; gap: 6px;
+            background: var(--glass);
+            backdrop-filter: blur(18px);
+            border: 1px solid var(--gborder);
+            border-radius: 30px; padding: 6px 10px;
+            pointer-events: all;
+        }
+        .tbtn {
+            background: transparent;
+            border: 1px solid transparent;
+            color: rgba(255,255,255,0.35);
+            padding: 5px 14px; border-radius: 20px;
+            cursor: pointer; font-family: var(--disp);
+            font-size: 0.52rem; letter-spacing: 2px;
+            text-transform: uppercase; transition: all .2s;
+        }
+        .tbtn:hover { color:#fff; border-color: rgba(255,255,255,0.18); }
+        .tbtn.active {
+            background: rgba(0,255,204,0.10);
+            border-color: var(--accent); color: var(--accent);
+            text-shadow: 0 0 10px var(--accent);
+        }
+
+        /* Instructions */
+        #hint {
+            font-family: var(--hud); font-size: 0.58rem;
+            color: rgba(255,255,255,0.18); letter-spacing: 2px;
+            text-transform: uppercase; white-space: nowrap;
+            align-self: center;
+        }
+
+        /* ── Corner SVG decorations ── */
+        .corner { position: fixed; z-index: 15; pointer-events: none; }
+        .corner svg { opacity: 0.3; }
+        .corner.tl { top:0; left:0; }
+        .corner.tr { top:0; right:0; transform:scaleX(-1); }
+        .corner.bl { bottom:0; left:0; transform:scaleY(-1); }
+        .corner.br { bottom:0; right:0; transform:scale(-1); }
+
+        /* ── Start Overlay ── */
+        #startOverlay {
+            position: fixed; inset: 0;
+            background: #000;
+            z-index: 100;
+            display: flex; flex-direction: column;
+            justify-content: center; align-items: center;
+            transition: opacity .8s ease;
+        }
+
+        /* Grid lines on start screen */
+        #startOverlay::before {
+            content: '';
+            position: absolute; inset: 0;
+            background:
+                linear-gradient(rgba(0,255,204,0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0,255,204,0.03) 1px, transparent 1px);
+            background-size: 50px 50px;
+            pointer-events: none;
+        }
+
+        .logo {
+            font-family: var(--disp);
+            font-size: clamp(3rem, 9vw, 6rem);
+            font-weight: 900; letter-spacing: 0.22em;
+            background: linear-gradient(135deg, var(--accent) 0%, var(--accent2) 55%, var(--accent3) 100%);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+            filter: drop-shadow(0 0 50px rgba(0,255,204,0.35));
+            animation: flicker 5s ease-in-out infinite;
+            margin-bottom: 6px;
+            position: relative; z-index: 1;
+        }
+        @keyframes flicker {
+            0%,94%,100%{opacity:1} 95%{opacity:.8} 96%{opacity:1} 97.5%{opacity:.88}
+        }
+
+        .sub {
+            font-family: var(--hud); font-size: 0.78rem;
+            color: rgba(255,255,255,0.25); letter-spacing: 0.3em;
+            text-transform: uppercase; margin-bottom: 70px;
+            position: relative; z-index: 1;
+        }
+
+        /* Animated progress bar */
+        .prog-wrap {
+            width: 260px; height: 1px;
+            background: rgba(255,255,255,0.06);
+            margin-bottom: 50px; overflow: hidden;
+            position: relative; z-index: 1;
+        }
+        .prog-fill {
+            height: 100%;
+            background: linear-gradient(90deg, var(--accent3), var(--accent));
+            animation: prog 2s ease forwards;
+        }
+        @keyframes prog { from{width:0} to{width:100%} }
+
+        .start-btn {
+            padding: 15px 55px; font-family: var(--disp);
+            font-size: 0.7rem; letter-spacing: 5px; text-transform: uppercase;
+            background: transparent; border: 1px solid var(--accent);
+            color: var(--accent); border-radius: 3px; cursor: pointer;
+            position: relative; overflow: hidden; transition: color .3s;
+            z-index: 1;
+        }
+        .start-btn::before {
+            content:''; position:absolute; inset:0;
+            background: var(--accent);
+            transform: translateX(-101%); transition: transform .3s ease; z-index:-1;
+        }
+        .start-btn:hover::before { transform: translateX(0); }
+        .start-btn:hover { color: #000; }
+        .start-btn .ring {
+            position:absolute; inset:-10px;
+            border: 1px solid rgba(0,255,204,0.15); border-radius:5px;
+            animation: ring-pulse 2s ease-in-out infinite;
+        }
+        @keyframes ring-pulse {
+            0%,100%{opacity:.4;transform:scale(1)} 50%{opacity:0;transform:scale(1.05)}
+        }
+
+        /* ── Camera Error ── */
+        #camError {
+            position: fixed; inset: 0; z-index: 200;
+            display: none; flex-direction: column;
+            justify-content: center; align-items: center;
+            background: rgba(0,0,0,0.96); backdrop-filter: blur(20px);
+        }
+        #camError.show { display: flex; }
+        .err-box {
+            border: 1px solid #ff003c; border-radius: 8px;
+            padding: 40px 50px; text-align: center; max-width: 460px;
+            background: rgba(255,0,60,0.04);
+            box-shadow: 0 0 60px rgba(255,0,60,0.1);
+        }
+        .err-icon { font-size: 2.4rem; margin-bottom: 14px; }
+        .err-title { font-family: var(--disp); font-size: 0.9rem; letter-spacing: 3px; color: #ff003c; margin-bottom: 10px; }
+        .err-msg { font-family: var(--hud); font-size: 0.72rem; color: rgba(255,255,255,0.45); line-height:1.9; margin-bottom:18px; }
+        .err-steps { text-align:left; font-family:var(--hud); font-size:0.68rem; color:rgba(255,255,255,0.35); line-height:2.2; list-style:none; margin-bottom:22px; }
+        .err-steps li::before { content:'▸ '; color:var(--accent); }
+        .err-steps strong { color: var(--accent); }
+        .retry-btn {
+            padding:10px 30px; font-family:var(--disp); font-size:0.6rem;
+            letter-spacing:3px; text-transform:uppercase;
+            background:transparent; border:1px solid var(--accent);
+            color:var(--accent); border-radius:3px; cursor:pointer; transition:all .3s;
+        }
+        .retry-btn:hover { background:var(--accent); color:#000; }
+
+        .hidden { opacity:0 !important; pointer-events:none !important; }
+    </style>
+</head>
+<body>
+
+<div id="cursor"></div>
+<div id="frame-border"></div>
+<div id="scanline"></div>
+
+<!-- Corner decorations -->
+<div class="corner tl"><svg width="70" height="70" viewBox="0 0 70 70" fill="none"><path d="M0 50 L0 0 L50 0" stroke="#00ffcc" stroke-width="1"/><circle cx="0" cy="0" r="2.5" fill="#00ffcc"/><line x1="0" y1="20" x2="8" y2="20" stroke="#00ffcc" stroke-width="0.5" opacity="0.5"/><line x1="20" y1="0" x2="20" y2="8" stroke="#00ffcc" stroke-width="0.5" opacity="0.5"/></svg></div>
+<div class="corner tr"><svg width="70" height="70" viewBox="0 0 70 70" fill="none"><path d="M0 50 L0 0 L50 0" stroke="#00ffcc" stroke-width="1"/><circle cx="0" cy="0" r="2.5" fill="#00ffcc"/><line x1="0" y1="20" x2="8" y2="20" stroke="#00ffcc" stroke-width="0.5" opacity="0.5"/><line x1="20" y1="0" x2="20" y2="8" stroke="#00ffcc" stroke-width="0.5" opacity="0.5"/></svg></div>
+<div class="corner bl"><svg width="70" height="70" viewBox="0 0 70 70" fill="none"><path d="M0 50 L0 0 L50 0" stroke="#00ffcc" stroke-width="1"/><circle cx="0" cy="0" r="2.5" fill="#00ffcc"/><line x1="0" y1="20" x2="8" y2="20" stroke="#00ffcc" stroke-width="0.5" opacity="0.5"/><line x1="20" y1="0" x2="20" y2="8" stroke="#00ffcc" stroke-width="0.5" opacity="0.5"/></svg></div>
+<div class="corner br"><svg width="70" height="70" viewBox="0 0 70 70" fill="none"><path d="M0 50 L0 0 L50 0" stroke="#00ffcc" stroke-width="1"/><circle cx="0" cy="0" r="2.5" fill="#00ffcc"/><line x1="0" y1="20" x2="8" y2="20" stroke="#00ffcc" stroke-width="0.5" opacity="0.5"/><line x1="20" y1="0" x2="20" y2="8" stroke="#00ffcc" stroke-width="0.5" opacity="0.5"/></svg></div>
+
+<!-- Camera Error -->
+<div id="camError">
+    <div class="err-box">
+        <div class="err-icon">🎥</div>
+        <div class="err-title">CAMERA ACCESS DENIED</div>
+        <div class="err-msg" id="err-msg">Camera permission was blocked or unavailable.</div>
+        <ul class="err-steps">
+            <li>Click the <strong>🔒 lock icon</strong> in the address bar</li>
+            <li>Set Camera → <strong>Allow</strong></li>
+            <li>Press <strong>F5</strong> to reload the page</li>
+            <li>Close other apps using the camera (Zoom, Teams etc.)</li>
+            <li>Ensure you're on <strong>http://127.0.0.1:5500</strong> via Live Server</li>
+        </ul>
+        <button class="retry-btn" onclick="location.reload()">↺ Retry</button>
+    </div>
+</div>
+
+<!-- Start Overlay -->
+<div id="startOverlay">
+    <div class="logo">BALAJIDEV</div>
+    <div class="sub">balajidev-io &nbsp;·&nbsp; AR Hand Tracker</div>
+    <div class="prog-wrap"><div class="prog-fill"></div></div>
+    <button class="start-btn" id="startBtn">
+        <span class="ring"></span>
+        Initialize
+    </button>
+</div>
+
+<!-- Video + Canvas -->
+<div class="video-wrap">
+    <video class="input_video" autoplay playsinline></video>
+    <canvas id="bgCanvas"></canvas>
+    <canvas id="mainCanvas"></canvas>
+</div>
+
+<!-- HUD Left -->
+<div id="hud" class="hidden">
+    <div class="panel">
+        <div class="panel-label">System</div>
+        <div class="row">FPS <span class="val" id="ui-fps">—</span></div>
+        <div class="bar-wrap"><div id="fps-bar"></div></div>
+    </div>
+    <div class="panel">
+        <div class="panel-label">Detection</div>
+        <div class="row">Hands <span class="val" id="ui-hands">0</span></div>
+        <div class="row">Spread <span class="val" id="ui-spread">—</span></div>
+    </div>
+    <div class="panel">
+        <div class="panel-label">Gesture</div>
+        <span id="gest-badge"><span class="gest-dot"></span>Standby</span>
+    </div>
+</div>
+
+<!-- Repo Panel Right -->
+<div id="repo-panel" class="hidden">
+    <div class="repo-header">github repos</div>
+    <div class="repo-item" style="animation-delay:.05s"><span class="repo-name">my-quiz-app</span><span class="lang-pill lang-js">JS</span></div>
+    <div class="repo-item" style="animation-delay:.10s"><span class="repo-name">product_catalog</span><span class="lang-pill lang-py">PY</span></div>
+    <div class="repo-item" style="animation-delay:.15s"><span class="repo-name">FarmFlow</span><span class="lang-pill lang-ts">TS</span></div>
+    <div class="repo-item" style="animation-delay:.20s"><span class="repo-name">image-gallery</span><span class="lang-pill lang-css">CSS</span></div>
+    <div class="repo-item" style="animation-delay:.25s"><span class="repo-name">task-manager</span><span class="lang-pill lang-js">JS</span></div>
+    <div class="repo-item" style="animation-delay:.30s"><span class="repo-name">currency_converter</span><span class="lang-pill lang-cpp">C++</span></div>
+</div>
+
+<!-- Bottom bar -->
+<div id="bottom-bar" class="hidden">
+    <a id="gh-link" href="https://github.com/balajidev-io" target="_blank">github.com/balajidev-io</a>
+    <div id="themes">
+        <button class="tbtn active" data-theme="Rainbow">Rainbow</button>
+        <button class="tbtn" data-theme="Cyberpunk">Cyber</button>
+        <button class="tbtn" data-theme="Lava">Lava</button>
+        <button class="tbtn" data-theme="Ocean">Ocean</button>
+        <button class="tbtn" data-theme="Galaxy">Galaxy</button>
+    </div>
+    <div id="hint">Pinch · Open Hand · Two Hands</div>
+</div>
+
+<script>
+/* ==============================================
+   GLOBALS
+   ============================================== */
+const videoEl    = document.querySelector('.input_video');
+const bgCanvas   = document.getElementById('bgCanvas');
+const mainCanvas = document.getElementById('mainCanvas');
+const bgCtx      = bgCanvas.getContext('2d');
+const ctx        = mainCanvas.getContext('2d');
+const cursor     = document.getElementById('cursor');
+
+let W = window.innerWidth, H = window.innerHeight;
+let time = 0, lastTime = performance.now();
+let frameCount = 0, fps = 0, lastFpsTs = performance.now();
+let currentHands = [], handVel = 0, currentTheme = 'Rainbow';
+
+const themes = {
+    Rainbow:   (t,i,n) => `hsl(${(t*80 + i*(360/Math.max(n,1)))%360},100%,62%)`,
+    Cyberpunk: (t,i,n) => i%2===0 ? '#ff003c' : '#00f0ff',
+    Lava:      (t,i,n) => `hsl(${(10+i*8)%45},100%,${52+Math.sin(t+i)*10}%)`,
+    Ocean:     (t,i,n) => `hsl(${185+i*18},100%,60%)`,
+    Galaxy:    (t,i,n) => `hsl(${260+Math.sin(t*1.5+i)*45},100%,68%)`
+};
+
+const MAX_P = 350, MAX_R = 30;
+let particles = [], ripples = [];
+const TIPS = [4, 8, 12, 16, 20];
+let matCols = [], maxCols = 0;
+const FS = 15;
+let audioCtx, humOsc, humGain;
+let lastPinch = [false, false];
+
+const uiFps    = document.getElementById('ui-fps');
+const uiHands  = document.getElementById('ui-hands');
+const uiSpread = document.getElementById('ui-spread');
+const gestBadge= document.getElementById('gest-badge');
+const fpsBar   = document.getElementById('fps-bar');
+
+/* ==============================================
+   RESIZE
+   ============================================== */
+function resize() {
+    W = window.innerWidth; H = window.innerHeight;
+    bgCanvas.width = mainCanvas.width = W;
+    bgCanvas.height = mainCanvas.height = H;
+    maxCols = Math.floor(W / FS);
+    matCols = Array.from({length: maxCols}, () => Math.random() * H / FS);
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ==============================================
+   CURSOR
+   ============================================== */
+document.addEventListener('mousemove', e => {
+    cursor.style.left = e.clientX + 'px';
+    cursor.style.top  = e.clientY + 'px';
+});
+
+/* ==============================================
+   THEME SWITCHER
+   ============================================== */
+document.querySelectorAll('.tbtn').forEach(btn => {
+    btn.addEventListener('click', e => {
+        document.querySelectorAll('.tbtn').forEach(b => b.classList.remove('active'));
+        e.target.classList.add('active');
+        currentTheme = e.target.dataset.theme;
+    });
+});
+
+/* ==============================================
+   CAMERA ERROR
+   ============================================== */
+function showCamError(err) {
+    console.error('Camera:', err);
+    const msgs = {
+        NotAllowedError:  '⚠ Permission denied — allow camera in your browser.',
+        NotFoundError:    '⚠ No camera found. Please plug in a webcam.',
+        NotReadableError: '⚠ Camera used by another app. Close Zoom / Teams.',
+    };
+    document.getElementById('err-msg').textContent =
+        msgs[err.name] || ('⚠ ' + (err.message || 'Unknown error.'));
+    document.getElementById('camError').classList.add('show');
+}
+
+/* ==============================================
+   START
+   ============================================== */
+document.getElementById('startBtn').addEventListener('click', async () => {
+    try {
+        const s = await navigator.mediaDevices.getUserMedia({ video:true, audio:false });
+        s.getTracks().forEach(t => t.stop());
+    } catch(err) { showCamError(err); return; }
+
+    document.getElementById('startOverlay').classList.add('hidden');
+    ['hud','repo-panel','bottom-bar'].forEach(id =>
+        document.getElementById(id).classList.remove('hidden')
+    );
+
+    initAudio();
+    initMediaPipe();
+    requestAnimationFrame(loop);
+});
+
+/* ==============================================
+   AUDIO
+   ============================================== */
+function initAudio() {
+    try {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        humOsc = audioCtx.createOscillator();
+        humGain = audioCtx.createGain();
+        humOsc.type = 'sine'; humOsc.frequency.value = 100;
+        humGain.gain.value = 0;
+        humOsc.connect(humGain); humGain.connect(audioCtx.destination);
+        humOsc.start();
+    } catch(e) {}
+}
+
+function zap() {
+    if (!audioCtx) return;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(900, audioCtx.currentTime);
+    o.frequency.exponentialRampToValueAtTime(40, audioCtx.currentTime + 0.12);
+    g.gain.setValueAtTime(0.35, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.12);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.14);
+}
+
+function updateHum(hands) {
+    if (!audioCtx) return;
+    if (hands.length < 2) { humGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.1); return; }
+    const d = Math.hypot(hands[0][8].x - hands[1][8].x, hands[0][8].y - hands[1][8].y);
+    const r = 1 - Math.min(d, 1);
+    humOsc.frequency.setTargetAtTime(100 + r*350, audioCtx.currentTime, 0.08);
+    humGain.gain.setTargetAtTime(0.04 + r*0.14, audioCtx.currentTime, 0.08);
+}
+
+/* ==============================================
+   HELPERS
+   ============================================== */
+function dist(a,b) { return Math.hypot(a.x-b.x, a.y-b.y); }
+function toC(p)    { return { x: p.x*W, y: p.y*H }; }
+function col(i,n)  { return themes[currentTheme](time, i, n); }
+
+/* ==============================================
+   GESTURES
+   ============================================== */
+function detectGestures() {
+    currentHands.forEach((hand, idx) => {
+        const pinching = dist(hand[4], hand[8]) < 0.055;
+        if (pinching && !lastPinch[idx]) {
+            const mid = toC({ x:(hand[4].x+hand[8].x)/2, y:(hand[4].y+hand[8].y)/2 });
+            addRipple(mid, col(1,1));
+            zap();
+            setBadge('PINCH!', true);
+        }
+        lastPinch[idx] = pinching;
+    });
+    if (currentHands[0]) {
+        const sp = Math.min(Math.round(dist(currentHands[0][8], currentHands[0][20])*300), 100);
+        uiSpread.textContent = sp + '%';
+        if (!lastPinch.some(Boolean)) setBadge(sp > 50 ? 'OPEN HAND' : 'FIST', false);
+    }
+}
+
+let badgeTimer;
+function setBadge(txt, urgent) {
+    // Keep the blinking dot
+    gestBadge.innerHTML = `<span class="gest-dot"></span>${txt}`;
+    gestBadge.style.background   = urgent ? 'rgba(255,0,170,0.15)' : 'rgba(0,255,204,0.10)';
+    gestBadge.style.borderColor  = urgent ? 'rgba(255,0,170,0.45)' : 'rgba(0,255,204,0.25)';
+    gestBadge.style.color        = urgent ? '#ff00aa' : '#00ffcc';
+    gestBadge.style.textShadow   = urgent ? '0 0 10px #ff00aa' : '0 0 8px #00ffcc';
+    clearTimeout(badgeTimer);
+    if (urgent) badgeTimer = setTimeout(() => setBadge('Standby', false), 1200);
+}
+
+/* ==============================================
+   PARTICLES & RIPPLES
+   ============================================== */
+function addParticle(pos, color) {
+    if (particles.length >= MAX_P) return;
+    particles.push({
+        x:pos.x, y:pos.y,
+        vx:(Math.random()-.5)*9, vy:(Math.random()-.5)*9,
+        life:1, color, size:Math.random()*3+1
+    });
+}
+function addRipple(pos, color) {
+    if (ripples.length >= MAX_R) return;
+    ripples.push({ x:pos.x, y:pos.y, r:0, maxR:150+Math.random()*100, life:1, color });
+}
+
+/* ==============================================
+   BACKGROUND — Matrix rain only
+   No dark vignette drawn here
+   ============================================== */
+function drawBg() {
+    // Fade previous frame — lighter fade so it doesn't accumulate into darkness
+    bgCtx.globalCompositeOperation = 'destination-out';
+    bgCtx.fillStyle = `rgba(0,0,0,${0.10 + Math.min(handVel*10, 0.35)})`;
+    bgCtx.fillRect(0, 0, W, H);
+    bgCtx.globalCompositeOperation = 'source-over';
+
+    const speed = 1 + handVel * 80;
+    bgCtx.font = `${FS}px 'Share Tech Mono', monospace`;
+    bgCtx.shadowBlur = 5;
+    bgCtx.shadowColor = col(0,1);
+    bgCtx.fillStyle   = col(0,1);
+
+    for (let i=0; i<maxCols; i++) {
+        if (Math.random() > 0.94) {
+            bgCtx.globalAlpha = 0.4 + Math.random()*0.35;
+            bgCtx.fillText(String.fromCharCode(0x30A0 + Math.random()*96), i*FS, matCols[i]*FS);
+            bgCtx.globalAlpha = 1;
+        }
+        matCols[i] += Math.random() * speed;
+        if (matCols[i]*FS > H && Math.random() > 0.9) matCols[i] = 0;
+    }
+    bgCtx.shadowBlur = 0;
+}
+
+/* ==============================================
+   PHYSICS
+   ============================================== */
+function drawPhysics() {
+    for (let i=particles.length-1; i>=0; i--) {
+        const p = particles[i];
+        p.x+=p.vx; p.y+=p.vy; p.vy+=0.12; p.life-=0.022;
+        if (p.life<=0) { particles.splice(i,1); continue; }
+        ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,Math.PI*2);
+        ctx.fillStyle=p.color; ctx.globalAlpha=p.life; ctx.fill();
+    }
+    for (let i=ripples.length-1; i>=0; i--) {
+        const r=ripples[i];
+        r.r+=(r.maxR-r.r)*0.09; r.life-=0.022;
+        if (r.life<=0) { ripples.splice(i,1); continue; }
+        for (let k=0;k<2;k++) {
+            ctx.beginPath(); ctx.arc(r.x,r.y,r.r*(0.85+k*0.15),0,Math.PI*2);
+            ctx.strokeStyle=r.color; ctx.lineWidth=(k===0?4:1.5)*r.life;
+            ctx.globalAlpha=r.life*(k===0?1:0.35);
+            ctx.shadowBlur=18*r.life; ctx.shadowColor=r.color; ctx.stroke();
+        }
+    }
+    ctx.globalAlpha=1; ctx.shadowBlur=0;
+}
+
+/* ==============================================
+   RENDER LOOP
+   ============================================== */
+function loop(ts) {
+    requestAnimationFrame(loop);
+    const dt=(ts-lastTime)/1000; lastTime=ts; time+=dt;
+
+    frameCount++;
+    if (ts-lastFpsTs >= 1000) {
+        fps=frameCount; frameCount=0; lastFpsTs=ts;
+        uiFps.textContent=fps;
+        fpsBar.style.width=Math.min(fps/60*100,100)+'%';
+        fpsBar.style.background = fps>=50
+            ? 'linear-gradient(90deg,#7700ff,#00ffcc)'
+            : fps>=30 ? 'linear-gradient(90deg,#ff8800,#ffcc00)'
+            : 'linear-gradient(90deg,#ff0033,#ff6600)';
+    }
+
+    drawBg();
+
+    // Fade main canvas — lighter so effects don't turn dark
+    ctx.globalCompositeOperation='destination-out';
+    ctx.fillStyle='rgba(0,0,0,0.15)';
+    ctx.fillRect(0,0,W,H);
+    ctx.globalCompositeOperation='screen';
+
+    drawPhysics();
+
+    if (currentHands.length > 0) {
+
+        currentHands.forEach((hand, hi) => {
+            const hcol = col(hi, 2);
+            drawConnectors(ctx, hand, HAND_CONNECTIONS, { color: hcol, lineWidth: 2 });
+
+            TIPS.forEach((ti, si) => {
+                const pt = toC(hand[ti]);
+                const tc = col(si, TIPS.length);
+
+                // Glow dot
+                ctx.shadowBlur=20; ctx.shadowColor=tc;
+                ctx.beginPath(); ctx.arc(pt.x,pt.y,5,0,Math.PI*2);
+                ctx.fillStyle='#fff'; ctx.fill();
+
+                // Pulsing halo ring
+                ctx.beginPath();
+                ctx.arc(pt.x,pt.y,11+Math.sin(time*4+si)*3,0,Math.PI*2);
+                ctx.strokeStyle=tc; ctx.lineWidth=1;
+                ctx.globalAlpha=0.35; ctx.stroke(); ctx.globalAlpha=1;
+
+                if (Math.random()>0.65) addParticle(pt, tc);
+            });
+            ctx.shadowBlur=0;
+        });
+
+        if (currentHands.length >= 2) {
+            const h1=currentHands[0], h2=currentHands[1];
+
+            TIPS.forEach((ti,si) => {
+                const p1=toC(h1[ti]), p2=toC(h2[ti]);
+                const d=Math.hypot(p1.x-p2.x, p1.y-p2.y);
+                const c=col(si, TIPS.length);
+
+                // Gradient beam
+                const g=ctx.createLinearGradient(p1.x,p1.y,p2.x,p2.y);
+                g.addColorStop(0, col(si,5));
+                g.addColorStop(.5,col(si+1,5));
+                g.addColorStop(1, col(si+2,5));
+                ctx.beginPath(); ctx.moveTo(p1.x,p1.y); ctx.lineTo(p2.x,p2.y);
+                ctx.strokeStyle=g; ctx.lineWidth=3;
+                ctx.shadowBlur=12; ctx.shadowColor=c; ctx.stroke(); ctx.shadowBlur=0;
+
+                // Lightning arc when close
+                if (d<160 && Math.random()>0.45) {
+                    ctx.beginPath(); ctx.moveTo(p1.x,p1.y);
+                    ctx.lineTo(
+                        (p1.x+p2.x)/2+(Math.random()-.5)*60,
+                        (p1.y+p2.y)/2+(Math.random()-.5)*60
+                    );
+                    ctx.lineTo(p2.x,p2.y);
+                    ctx.strokeStyle='rgba(255,255,255,0.85)'; ctx.lineWidth=2;
+                    ctx.shadowBlur=22; ctx.shadowColor=c; ctx.stroke(); ctx.shadowBlur=0;
+                }
+            });
+
+            // Rotating mandala
+            const all=TIPS.map(t=>toC(h1[t])).concat(TIPS.map(t=>toC(h2[t])));
+            const cx=all.reduce((s,p)=>s+p.x,0)/all.length;
+            const cy=all.reduce((s,p)=>s+p.y,0)/all.length;
+            ctx.save(); ctx.translate(cx,cy); ctx.rotate(time*0.4);
+            ctx.beginPath();
+            for(let i=0;i<all.length;i++){
+                const a={x:all[i].x-cx,y:all[i].y-cy};
+                const b={x:all[(i+4)%all.length].x-cx,y:all[(i+4)%all.length].y-cy};
+                ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
+            }
+            ctx.strokeStyle='rgba(255,255,255,0.12)'; ctx.lineWidth=1;
+            ctx.shadowBlur=8; ctx.shadowColor=col(0,1); ctx.stroke();
+            ctx.restore(); ctx.shadowBlur=0;
+        }
+
+        detectGestures();
+    }
+
+    ctx.globalCompositeOperation='source-over';
+}
+
+/* ==============================================
+   MEDIAPIPE
+   ============================================== */
+function initMediaPipe() {
+    const hands = new Hands({
+        locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+    });
+    hands.setOptions({
+        maxNumHands: 2, modelComplexity: 1,
+        minDetectionConfidence: 0.7, minTrackingConfidence: 0.7
+    });
+
+    hands.onResults(results => {
+        if (!audioCtx) return;
+        const detected = results.multiHandLandmarks || [];
+        uiHands.textContent = detected.length;
+        handVel = (currentHands.length>0 && detected.length>0 && currentHands[0] && detected[0])
+            ? dist(currentHands[0][8], detected[0][8]) : 0;
+        currentHands = detected;
+        updateHum(currentHands);
+    });
+
+    const cam = new Camera(videoEl, {
+        onFrame: async () => {
+            try { await hands.send({ image: videoEl }); } catch(e) {}
+        },
+        width: 1280, height: 720, facingMode: 'user'
+    });
+    cam.start().catch(err => showCamError(err));
+}
+</script>
+</body>
+</html>
